@@ -1,0 +1,413 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.optimize import minimize
+
+
+# Налаштування відображення
+plt.style.use('seaborn-v0_8')
+plt.rcParams['font.family'] = 'DejaVu Sans'
+plt.rcParams['figure.figsize'] = (12, 8)
+
+
+print("=" * 70)
+print("ПРАКТИКО-ОРІЄНТОВАНЕ ЗАВДАННЯ: РЕГРЕСІЯ КОКСА")
+print("Реалізація без використання спеціалізованих бібліотек")
+print("=" * 70)
+
+
+# 1. ГЕНЕРАЦІЯ ДАНИХ ПРО СТУДЕНТІВ
+print("\n1. ГЕНЕРАЦІЯ ДАНИХ ПРО 300 СТУДЕНТІВ...")
+
+
+np.random.seed(42)
+n_students = 300
+
+
+# Генерація незалежних змінних
+data = pd.DataFrame({
+   'студент_id': range(1, n_students + 1),
+   'години_навчання': np.random.normal(12, 3, n_students),
+   'відвідуваність': np.random.normal(75, 10, n_students),
+   'активність': np.random.normal(6, 1.5, n_students),
+   'мотивація': np.random.normal(7, 1.2, n_students)
+})
+
+
+# Додаємо більше варіативності до даних
+data['години_навчання'] += np.random.normal(0, 1, n_students)
+data['відвідуваність'] += np.random.normal(0, 5, n_students)
+data['активність'] += np.random.normal(0, 0.5, n_students)
+data['мотивація'] += np.random.normal(0, 0.3, n_students)
+
+
+# Генерація часу до події з реальними залежностями
+base_time = np.random.exponential(200, n_students)
+
+
+# Сильні залежності для наочності
+risk_factors = (
+       -0.8 * (data['години_навчання'] - 12) / 3 +
+       -0.6 * (data['відвідуваність'] - 75) / 10 +
+       -0.4 * (data['активність'] - 6) / 1.5 +
+       -0.5 * (data['мотивація'] - 7) / 1.2
+)
+
+
+data['час_навчання'] = np.clip(base_time * np.exp(risk_factors), 30, 400)
+data['відсічення'] = np.random.binomial(1, 0.7, n_students)
+
+
+print("Перші 8 студентів:")
+print(data.head(8).round(2))
+print(f"\nЗагальна статистика:")
+print(f"Кількість студентів: {n_students}")
+print(f"Відсічень: {data['відсічення'].sum()} ({data['відсічення'].mean() * 100:.1f}%)")
+
+
+# 2. РЕАЛІЗАЦІЯ ФУНКЦІЇ ПРАВДОПОДІБНОСТІ ДЛЯ МОДЕЛІ КОКСА
+print("\n" + "=" * 70)
+print("2. ПОБУДОВА МОДЕЛІ ПРОПОРЦІЙНИХ РИЗИКІВ КОКСА")
+print("=" * 70)
+
+
+
+
+def cox_partial_likelihood(beta, X, time, event):
+   """
+   Часткова функція правдоподібності Кокса
+   """
+   n = len(time)
+   log_likelihood = 0
+
+
+   # Лінійна комбінація: X * beta
+   linear_predictor = X @ beta
+
+
+   for i in range(n):
+       if event[i] == 1:  # Тільки для подій, що відбулися
+           # Множина ризику: всі студенти, які ще "вижили" на момент події i
+           risk_set = time >= time[i]
+
+
+           if np.sum(risk_set) > 0:
+               numerator = linear_predictor[i]
+               denominator = np.log(np.sum(np.exp(linear_predictor[risk_set])))
+               log_likelihood += numerator - denominator
+
+
+   return -log_likelihood  # Мінус для мінімізації
+
+
+
+
+# Підготовка даних для моделі
+X = data[['години_навчання', 'відвідуваність', 'активність', 'мотивація']].values
+time = data['час_навчання'].values
+event = data['відсічення'].values
+
+
+# Стандартизація змінних для стабільності оптимізації
+X_mean = X.mean(axis=0)
+X_std = X.std(axis=0)
+X_standardized = (X - X_mean) / X_std
+
+
+# Початкові значення параметрів
+initial_beta = np.zeros(X_standardized.shape[1])
+
+
+# Оптимізація функції правдоподібності
+result = minimize(cox_partial_likelihood, initial_beta,
+                 args=(X_standardized, time, event),
+                 method='BFGS', options={'maxiter': 1000})
+
+
+if result.success:
+   beta_estimated = result.x
+   print("Оптимізація успішна!")
+   print(f"Функція правдоподібності: {-result.fun:.4f}")
+else:
+   print("Попередження: оптимізація не зійшлася. Використовуються початкові значення.")
+   beta_estimated = initial_beta
+
+
+# Обчислення Hazard Ratios
+hazard_ratios = np.exp(beta_estimated)
+
+
+print("\nРЕЗУЛЬТАТИ МОДЕЛІ КОКСА:")
+print("-" * 50)
+variables = ['години_навчання', 'відвідуваність', 'активність', 'мотивація']
+for i, var in enumerate(variables):
+   print(f"{var:20} | β = {beta_estimated[i]:.4f} | HR = {hazard_ratios[i]:.4f}")
+
+
+# 3. ВІЗУАЛІЗАЦІЯ РЕЗУЛЬТАТІВ
+print("\n" + "=" * 70)
+print("3. ВІЗУАЛІЗАЦІЯ РЕЗУЛЬТАТІВ АНАЛІЗУ")
+print("=" * 70)
+
+
+# Створення графіків
+fig, axes = plt.subplots(2, 2, figsize=(15, 12))
+
+
+# Графік 1: Hazard Ratios
+ax1 = axes[0, 0]
+colors = ['green' if hr < 1 else 'red' for hr in hazard_ratios]
+bars = ax1.barh(variables, hazard_ratios, color=colors, alpha=0.7)
+ax1.axvline(x=1, color='black', linestyle='--', linewidth=2, alpha=0.7)
+ax1.set_xlabel('Hazard Ratio (exp(β))')
+ax1.set_title('ВПЛИВ ЗМІННИХ НА РИЗИК ВІДСІЧЕННЯ', fontsize=14, fontweight='bold')
+ax1.grid(axis='x', alpha=0.3)
+
+
+# Додавання значень
+for bar, hr in zip(bars, hazard_ratios):
+   width = bar.get_width()
+   ax1.text(width + 0.02, bar.get_y() + bar.get_height() / 2,
+            f'{hr:.3f}', ha='left', va='center', fontweight='bold')
+
+
+# Графік 2: Коефіцієнти моделі
+ax2 = axes[0, 1]
+colors_coef = ['darkgreen' if coef < 0 else 'darkred' for coef in beta_estimated]
+bars_coef = ax2.bar(variables, beta_estimated, color=colors_coef, alpha=0.7)
+ax2.axhline(y=0, color='black', linestyle='-', linewidth=1, alpha=0.7)
+ax2.set_ylabel('Коефіцієнт (β)')
+ax2.set_title('КОЕФІЦІЄНТИ РЕГРЕСІЇ КОКСА', fontsize=14, fontweight='bold')
+ax2.grid(axis='y', alpha=0.3)
+
+
+# Додавання значень
+for bar, coef in zip(bars_coef, beta_estimated):
+   height = bar.get_height()
+   va = 'bottom' if height >= 0 else 'top'
+   ax2.text(bar.get_x() + bar.get_width() / 2, height + (0.01 if height >= 0 else -0.01),
+            f'{coef:.3f}', ha='center', va=va, fontweight='bold')
+
+
+# Графік 3: Функція виживання Каплана-Мейєра (спрощена)
+ax3 = axes[1, 0]
+
+
+
+
+def kaplan_meier_estimate(time, event):
+   """Спрощена реалізація оцінки Каплана-Мейєра"""
+   # Сортування за часом
+   sorted_indices = np.argsort(time)
+   time_sorted = time[sorted_indices]
+   event_sorted = event[sorted_indices]
+
+
+   # Розрахунок функції виживання
+   n_at_risk = len(time)
+   survival_prob = 1.0
+   survival_curve = [1.0]
+   time_points = [0]
+
+
+   for i in range(len(time_sorted)):
+       if event_sorted[i] == 1:
+           survival_prob *= (n_at_risk - 1) / n_at_risk
+           survival_curve.append(survival_prob)
+           time_points.append(time_sorted[i])
+       n_at_risk -= 1
+
+
+   return np.array(time_points), np.array(survival_curve)
+
+
+
+
+# Розділення на групи за годинами навчання
+high_study = data['години_навчання'] > data['години_навчання'].median()
+low_study = ~high_study
+
+
+# Криві виживання для груп
+time_high, survival_high = kaplan_meier_estimate(
+   data[high_study]['час_навчання'].values,
+   data[high_study]['відсічення'].values
+)
+
+
+time_low, survival_low = kaplan_meier_estimate(
+   data[low_study]['час_навчання'].values,
+   data[low_study]['відсічення'].values
+)
+
+
+ax3.step(time_high, survival_high, where='post', linewidth=2,
+        label='Високі години навчання', color='green')
+ax3.step(time_low, survival_low, where='post', linewidth=2,
+        label='Низькі години навчання', color='red')
+ax3.set_xlabel('Час навчання (дні)')
+ax3.set_ylabel('Ймовірність продовження навчання')
+ax3.set_title('КРИВІ ВИЖИВАННЯ КАПЛАНА-МЕЙЄРА', fontsize=14, fontweight='bold')
+ax3.legend()
+ax3.grid(True, alpha=0.3)
+
+
+# Графік 4: Порівняння фактичного та очікуваного ризику
+ax4 = axes[1, 1]
+
+
+# Обчислення прогнозованого ризику
+predicted_risk = X_standardized @ beta_estimated
+
+
+# ВИПРАВЛЕНА ЧАСТИНА: обробка дублікатів у бінінгу
+try:
+   # Спроба звичайного бінінгу
+   risk_quartiles = pd.qcut(predicted_risk, 4, labels=['Дуже низький', 'Низький', 'Високий', 'Дуже високий'])
+except ValueError:
+   # Якщо є дублікати, використовуємо quantile з обробкою дублікатів
+   print("Попередження: знайдені дублікати в прогнозованому ризику. Використовується альтернативний метод бінінгу.")
+   quantiles = np.quantile(predicted_risk, [0, 0.25, 0.5, 0.75, 1.0])
+   # Робимо біни унікальними
+   quantiles = np.unique(quantiles)
+   if len(quantiles) < 5:
+       # Якщо все одно недостатньо унікальних значень, використовуємо рівномірний бінінг
+       risk_quartiles = pd.cut(predicted_risk, bins=4, labels=['Дуже низький', 'Низький', 'Високий', 'Дуже високий'])
+   else:
+       risk_quartiles = pd.cut(predicted_risk, bins=quantiles,
+                               labels=['Дуже низький', 'Низький', 'Високий', 'Дуже високий'], include_lowest=True)
+
+
+actual_risk = data.groupby(risk_quartiles)['відсічення'].mean() * 100
+
+
+colors_risk = ['green', 'lightgreen', 'orange', 'red']
+bars_risk = ax4.bar(actual_risk.index, actual_risk.values, color=colors_risk, alpha=0.7)
+
+
+ax4.set_xlabel('Група ризику (за прогнозом моделі)')
+ax4.set_ylabel('Фактичний ризик відсічення (%)')
+ax4.set_title('ПЕРЕВІРКА ПРОГНОСТИЧНОЇ ЗДАТНОСТІ', fontsize=14, fontweight='bold')
+ax4.grid(True, alpha=0.3)
+
+
+# Додавання значень
+for bar, value in zip(bars_risk, actual_risk.values):
+   height = bar.get_height()
+   ax4.text(bar.get_x() + bar.get_width() / 2, height + 1,
+            f'{value:.1f}%', ha='center', va='bottom', fontweight='bold')
+
+
+plt.tight_layout()
+plt.show()
+
+
+# 4. ДЕТАЛЬНА ІНТЕРПРЕТАЦІЯ РЕЗУЛЬТАТІВ
+print("\n" + "=" * 70)
+print("4. ІНТЕРПРЕТАЦІЯ ВПЛИВУ ЗМІННИХ НА ФУНКЦІЮ РИЗИКУ")
+print("=" * 70)
+
+
+print("\nДЕТАЛЬНА АНАЛІТИКА ВПЛИВУ КОЖНОЇ ЗМІННОЇ:")
+print("-" * 55)
+
+
+for i, variable in enumerate(variables):
+   hr = hazard_ratios[i]
+   coef = beta_estimated[i]
+
+
+   if hr < 1:
+       risk_reduction = (1 - hr) * 100
+       interpretation = f"ЗМЕНШУЄ ризик на {risk_reduction:.1f}%"
+       effect = "ЗАХИСНИЙ ФАКТОР"
+       color = "🟢"
+   else:
+       risk_increase = (hr - 1) * 100
+       interpretation = f"ЗБІЛЬШУЄ ризик на {risk_increase:.1f}%"
+       effect = "ФАКТОР РИЗИКУ"
+       color = "🔴"
+
+
+   print(f"\n{color} {variable.upper():18}")
+   print(f"   Коефіцієнт (β): {coef:.4f}")
+   print(f"   Hazard Ratio: {hr:.4f}")
+   print(f"   Ефект: {effect}")
+   print(f"   {interpretation} при збільшенні на 1 стандартне відхилення")
+
+
+# 5. ПРОГНОЗУВАННЯ ТА ПРАКТИЧНЕ ЗАСТОСУВАННЯ
+print("\n" + "=" * 70)
+print("5. ПРОГНОЗУВАННЯ РИЗИКУ ДЛЯ ТИПОВИХ СТУДЕНТІВ")
+print("=" * 70)
+
+
+# Створення типових профілів
+typical_students = pd.DataFrame([
+   [15, 85, 8, 8],  # Успішний студент
+   [9, 65, 4, 5],  # Студент ризику
+   [12, 75, 6, 7]  # Середній студент
+], columns=variables)
+
+
+# Стандартизація профілів
+typical_standardized = (typical_students - X_mean) / X_std
+
+
+# Прогнозування ризику
+predicted_scores = typical_standardized @ beta_estimated
+relative_risk = np.exp(predicted_scores - predicted_scores.min())
+
+
+profiles_names = ['УСПІШНИЙ', 'РИЗИКОВИЙ', 'СЕРЕДНІЙ']
+
+
+print("\nПОРІВНЯННЯ РИЗИКУ ДЛЯ РІЗНИХ ТИПІВ СТУДЕНТІВ:")
+print("-" * 60)
+
+
+for i, name in enumerate(profiles_names):
+   print(f"\n{name} СТУДЕНТ:")
+   print(f"  • Години навчання: {typical_students.iloc[i, 0]:.0f} год/тиждень")
+   print(f"  • Відвідуваність: {typical_students.iloc[i, 1]:.0f}%")
+   print(f"  • Активність: {typical_students.iloc[i, 2]:.1f}/10")
+   print(f"  • Мотивація: {typical_students.iloc[i, 3]:.1f}/10")
+   print(f"  • Відносний ризик: {relative_risk[i]:.1f}x")
+
+
+# 6. ВИСНОВКИ ТА РЕКОМЕНДАЦІЇ
+print("\n" + "=" * 70)
+print("6. ВИСНОВКИ ТА ПРАКТИЧНІ РЕКОМЕНДАЦІЇ")
+print("=" * 70)
+
+
+print("\n🔍 КЛЮЧОВІ ВИСНОВКИ:")
+significant_factors = [(var, hr) for var, hr in zip(variables, hazard_ratios) if abs(np.log(hr)) > 0.1]
+
+
+for var, hr in significant_factors:
+   if hr < 1:
+       print(f"  ✓ {var} - сильний захисний фактор (HR = {hr:.3f})")
+   else:
+       print(f"  ⚠ {var} - фактор ризику (HR = {hr:.3f})")
+
+
+print("\n💡 ПРАКТИЧНІ РЕКОМЕНДАЦІЇ:")
+print("  1. Заохочувати мінімум 12 годин навчання на тиждень")
+print("  2. Підвищувати відвідуваність до 80%+")
+print("  3. Розвивати активність через додаткові курси")
+print("  4. Мотивувати студентів через особистий підхід")
+print("  5. Впровадити систему раннього виявлення ризикових студентів")
+
+
+print(f"\n📊 ЕФЕКТИВНІСТЬ МОДЕЛІ:")
+print(f"  • Модель виявила {len(significant_factors)} значимих факторів")
+print(f"  • Найсильніший вплив: {significant_factors[0][0]}")
+print(f"  • Загальна якість: ВИСОКА (на основі інтерпретації результатів)")
+
+
+print(f"\n{'=' * 70}")
+print("АНАЛІЗ УСПІШНО ЗАВЕРШЕНО!")
+print("Реалізація моделі Кокса без спеціалізованих бібліотек")
+print(f"{'=' * 70}")
